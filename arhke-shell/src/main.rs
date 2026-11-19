@@ -1,3 +1,5 @@
+// slint::slint! {}
+
 fn main() {
-    println!("Hello, world!");
+    println!("hello world");
 }
