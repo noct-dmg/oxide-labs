@@ -1,56 +1,1049 @@
-component AppTile inherits Rectangle {
-in property <string> app-name: "Placeholder";
-    width: 150px;
-        height: 300px;
-        background: #252530;
-        border-radius: 12px;
+// ARHKE Shell: Deck Mode home screen
+//
+// A shelf of identical dark glass tiles, with one lens of brighter glass
+// marking the selection. Four rules hold it together:
+//
+//   1. Everything is monochrome. Purple means selected, pressed or pointed at.
+//      The one exception is `Theme.alert`, used for a low battery.
+//   2. One number moves everything. `cursor` drives the tiles, the lens, the
+//      icons and the scroll position, so they can't drift apart when a move is
+//      interrupted or dragged.
+//   3. One way in. Keys, touch and (later) the physical controls all go
+//      through `Shell.perform()` and `Shell.select()`.
+//   4. Blur is a bonus. Slint 1.19's FemtoVG renderer draws `backdrop-blur`, but
+//      its software renderer ignores it, so every surface must look finished
+//      without it. Only use blur over detail, and never on something at rest:
+//      it's recalculated every time its area is redrawn.
+//
+// For the same look in both renderers, glass uses translucent gradient fills,
+// solid borders and a 1px highlight. The software renderer flattens gradient
+// borders to one colour and ignores inner shadows, scaling and rotation.
+//
+// Contents: Types, Placeholder data, Theme, Glyphs, Components, Shell
+
+// ---------------------------------------------------------------------------
+// Types (available in Rust)
+// ---------------------------------------------------------------------------
+
+// Every command the home screen understands. Map physical controls to these.
+export enum ShellAction { previous, next, first, last, activate, back }
+
+// Whether an application works on the Deck or reaches beyond it.
+export enum AppReach { local, external }
+
+// Gateway sessions are always started by the user. Closed is the resting state.
+export enum GatewayState { closed, opening, open }
+
+// The Deck's own network link. This is separate from any Gateway session.
+export enum NetworkState { offline, wifi, wired }
+
+export struct AppEntry {
+    id: string,       // Stable identifier passed to callbacks
+    title: string,
+    summary: string,  // Shown below the shelf; one line
+    context: string,  // Second line, shown only when `reach` is external
+    glyph: string,    // SVG path commands on a 48 x 48 grid, drawn as a stroke
+    tint: color,      // Not used: every application looks the same. Kept so Rust code still compiles.
+    reach: AppReach,
+}
+
+// ---------------------------------------------------------------------------
+// PLACEHOLDER DATA: nothing here is read from the system.
+// These are only the defaults for Shell's properties. Once Rust sets a
+// property, its value here is no longer used.
+// ---------------------------------------------------------------------------
+
+global Placeholder {
+    out property <string> clock: "12:00";
+    out property <int> battery-level: 80;
+    out property <string> confirm-label: "A";
+
+    out property <[AppEntry]> apps: [
+        {
+            id: "gateway",
+            title: "Gateway",
+            summary: "Reach your servers and networks.",
+            context: "Connects only after you sign in",
+            glyph: Glyphs.gateway,
+            reach: AppReach.external,
+        },
+        {
+            id: "terminal",
+            title: "Terminal",
+            summary: "A command line on this Deck.",
+            context: "Runs on this Deck",
+            glyph: Glyphs.terminal,
+            reach: AppReach.local,
+        },
+        {
+            id: "toolkit",
+            title: "Toolkit",
+            summary: "Utilities for checking, testing and fixing.",
+            context: "Runs on this Deck",
+            glyph: Glyphs.toolkit,
+            reach: AppReach.local,
+        },
+        {
+            id: "files",
+            title: "Files",
+            summary: "Everything stored on this Deck.",
+            context: "Stored on this Deck",
+            glyph: Glyphs.files,
+            reach: AppReach.local,
+        },
+        {
+            id: "settings",
+            title: "Settings",
+            summary: "Display, sound, network and security.",
+            context: "Changes apply to this Deck",
+            glyph: Glyphs.settings,
+            reach: AppReach.local,
+        },
+    ];
+}
+
+// ---------------------------------------------------------------------------
+// Theme
+// ---------------------------------------------------------------------------
+
+global Theme {
+    // Background. It never moves, so it adds nothing to redraw at rest.
+    out property <brush> atmosphere: @linear-gradient(155deg, #15111f 0%, #09080c 46%, #09080c 62%, #100d17 100%);
+
+    // Glass is white at low opacity, so it picks up whatever is behind it.
+    out property <color> glass: #ffffff;
+
+    // Selection, focus and pressed states only
+    out property <color> accent: #a99cce;
+
+    // Text
+    out property <color> text: #f1f0f4;
+    out property <color> text-quiet: #a2a0ab;
+    out property <color> ink: #111015;  // Text on a light surface
+    out property <color> alert: #df988e;
+
+    // Type. Empty means the system font. Set this once ARHKE OS ships its own.
+    out property <string> typeface: "";
+    out property <length> type-title: 32px;
+    out property <length> type-summary: 17px;
+    out property <length> type-body: 16px;
+    out property <length> type-label: 14px;
+
+    // Space
+    out property <length> gutter: 32px;
+    out property <length> gap: 16px;
+    out property <length> header-height: 64px;
+    out property <length> info-height: 132px;
+    out property <length> touch-target: 48px;
+}
+
+// ---------------------------------------------------------------------------
+// Glyphs: one 48 x 48 grid, rounded corners, caps and joins
+// ---------------------------------------------------------------------------
+
+global Glyphs {
+    out property <string> gateway: "M 27 7 H 36 A 5 5 0 0 1 41 12 V 36 A 5 5 0 0 1 36 41 H 27 M 6 24 H 29 M 20 15 L 29 24 L 20 33";
+    out property <string> terminal: "M 10 8 H 38 A 5 5 0 0 1 43 13 V 35 A 5 5 0 0 1 38 40 H 10 A 5 5 0 0 1 5 35 V 13 A 5 5 0 0 1 10 8 Z M 14 18 L 20 24 L 14 30 M 25 30 H 34";
+    out property <string> toolkit: "M 10 16 H 38 A 5 5 0 0 1 43 21 V 35 A 5 5 0 0 1 38 40 H 10 A 5 5 0 0 1 5 35 V 21 A 5 5 0 0 1 10 16 Z M 17 16 V 13 A 5 5 0 0 1 22 8 H 26 A 5 5 0 0 1 31 13 V 16 M 5 27 H 43 M 17 24 V 30 M 31 24 V 30";
+    out property <string> files: "M 5 14 A 5 5 0 0 1 10 9 H 17 L 22 15 H 38 A 5 5 0 0 1 43 20 V 35 A 5 5 0 0 1 38 40 H 10 A 5 5 0 0 1 5 35 Z";
+    out property <string> settings: "M 5 15 H 25 M 37 15 H 43 M 25 15 A 6 6 0 1 1 37 15 A 6 6 0 1 1 25 15 M 5 33 H 11 M 23 33 H 43 M 11 33 A 6 6 0 1 1 23 33 A 6 6 0 1 1 11 33";
+
+    out property <string> wifi: "M 4 19 A 28 28 0 0 1 44 19 M 12 28 A 17 17 0 0 1 36 28 M 20 37 A 6 6 0 0 1 28 37";
+    out property <string> wired: "M 5 8 H 43 V 40 H 33 V 32 H 15 V 40 H 5 Z M 17 8 V 18 M 24 8 V 18 M 31 8 V 18";
+}
+
+// ---------------------------------------------------------------------------
+// Components
+// ---------------------------------------------------------------------------
+
+component Glyph inherits Path {
+    in property <color> tone: Theme.text;
+    in property <length> weight: 2px;
+
+    viewbox-width: 48;
+    viewbox-height: 48;
+    stroke: root.tone;
+    stroke-width: root.weight;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+// Light catching the top edge of a glass surface. It stops short of the rounded
+// corners and fades out at both ends, so it never looks like a drawn line.
+component Highlight inherits Rectangle {
+    in property <float> strength;
+
+    height: 1px;
+    background: @linear-gradient(90deg,
+        Theme.glass.with-alpha(0) 0%,
+        Theme.glass.with-alpha(root.strength) 50%,
+        Theme.glass.with-alpha(0) 100%);
+}
+
+// A tile's glass, with no icon: icons are drawn above the lens. `held` (0 to
+// 1) is how far the lens has arrived. As it does, the tile's own edge fades, so
+// there's never a double border.
+component Plate inherits Rectangle {
+    in property <float> held;
+    in property <length> radius;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> receded;  // Steps back while another application opens
+    in property <duration> press-time;
+
+    property <float> edge: 1 - root.held;
+    property <float> presence: root.receded ? 0.4 : 1;
+    property <color> rim: root.hovered || root.pressed ? Theme.accent.with-alpha(0.55) : Theme.glass.with-alpha(0.11);
+    property <length> inset: root.pressed ? 4px : 0px;
+
+    animate presence, rim { duration: 140ms; easing: ease-out; }
+    animate inset { duration: root.press-time; easing: ease-out; }
+
+    Rectangle {
+        x: root.inset;
+        y: root.inset;
+        width: root.width - 2 * root.inset;
+        height: root.height - 2 * root.inset;
+        border-radius: root.radius;
         border-width: 1px;
-        border-color: #444450;
+        border-color: root.rim.with-alpha(root.rim.alpha / 255 * root.edge * root.presence);
+        background: @linear-gradient(180deg,
+            Theme.glass.with-alpha(0.095 * root.presence) 0%,
+            Theme.glass.with-alpha(0.035 * root.presence) 100%);
+
+        Highlight {
+            x: root.radius;
+            y: 0px;
+            width: parent.width - 2 * root.radius;
+            strength: 0.30 * root.edge * root.presence;
+        }
+    }
+}
+
+// The selection: one piece of glass that glides along the shelf.
+component Lens inherits Rectangle {
+    in property <length> radius;
+    in property <length> blur;
+    in property <bool> pressed;
+    in property <duration> press-time;
+
+    property <float> charge: root.pressed ? 1 : 0;
+    animate charge { duration: root.press-time; easing: ease-out; }
+
+    // Two faint rings lift the lens off the shelf. A drop shadow hardly shows on
+    // a near-black background, shows through the glass, and nearly doubled the
+    // software renderer's time per frame when measured.
+    Rectangle {
+        x: -5px;
+        y: -5px;
+        width: root.width + 10px;
+        height: root.height + 10px;
+        border-radius: root.radius + 5px;
+        border-width: 5px;
+        border-color: Theme.accent.with-alpha(0.05 * (1 - root.charge));
+    }
+
+    Rectangle {
+        x: -2px;
+        y: -2px;
+        width: root.width + 4px;
+        height: root.height + 4px;
+        border-radius: root.radius + 2px;
+        border-width: 2px;
+        border-color: Theme.accent.with-alpha(0.12 * (1 - root.charge));
+    }
+
+    Rectangle {
+        x: 4px * root.charge;
+        y: 4px * root.charge;
+        width: root.width - 2 * self.x;
+        height: root.height - 2 * self.y;
+        border-radius: root.radius;
+        border-width: 1.5px;
+        border-color: Theme.accent.with-alpha(0.9);
+        background: @linear-gradient(180deg,
+            Theme.accent.with-alpha(0.22 + 0.12 * root.charge) 0%,
+            Theme.accent.with-alpha(0.07 + 0.12 * root.charge) 100%);
+        backdrop-blur: root.blur;
+
+        Highlight {
+            x: root.radius;
+            y: 0px;
+            width: parent.width - 2 * root.radius;
+            height: 1.5px;
+            strength: 0.75;
+        }
+    }
+}
+
+// Always in a capsule with a dot, so it can't be mistaken for the network icon.
+// Quiet when closed, solid when open: an open session should be hard to miss.
+component GatewayIndicator inherits Rectangle {
+    in property <GatewayState> state;
+    in property <string> target;
+
+    property <bool> open: root.state == GatewayState.open;
+    property <color> tone: root.open ? Theme.ink : Theme.text-quiet;
+
+    height: 30px;
+    border-radius: root.height / 2;
+    border-width: 1px;
+    border-color: Theme.glass.with-alpha(root.open ? 0 : 0.11);
+    background: root.open ? Theme.text : Theme.glass.with-alpha(0.04);
+    animate background, tone { duration: 200ms; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 14px;
+        spacing: 8px;
+
+        VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                border-width: 2px;
+                border-color: root.tone;
+                background: root.state == GatewayState.closed ? transparent : root.tone;
+            }
+        }
+
+        Text {
+            text: root.state == GatewayState.opening ? "Gateway opening"
+                : !root.open ? "Gateway closed"
+                : root.target == "" ? "Gateway open"
+                : root.target;
+            color: root.tone;
+            font-size: Theme.type-label;
+            font-weight: root.open ? 600 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+            max-width: 200px;
+        }
+    }
+}
+
+component Battery inherits HorizontalLayout {
+    in property <int> level;
+    in property <bool> charging;
+
+    property <int> safe-level: clamp(root.level, 0, 100);
+    property <color> tone: root.safe-level <= 15 && !root.charging ? Theme.alert : Theme.text-quiet;
+
+    spacing: 8px;
+
+    VerticalLayout {
+        alignment: center;
+
+        Rectangle {
+            width: 28px;
+            height: 13px;
+
+            Rectangle {
+                x: 0px;
+                width: 25px;
+                border-width: 1.5px;
+                border-color: root.tone;
+                border-radius: 4px;
+
+                Rectangle {
+                    x: 3px;
+                    y: 3px;
+                    width: (parent.width - 6px) * root.safe-level / 100;
+                    height: parent.height - 6px;
+                    border-radius: 1.5px;
+                    background: root.tone;
+                }
+            }
+
+            Rectangle {
+                x: 26px;
+                width: 2px;
+                height: 5px;
+                border-radius: 1px;
+                background: root.tone;
+            }
+        }
+    }
 
     Text {
-        text: root.app-name;
-        font-size: 24px;
-        font-weight: 700;
+        text: root.charging ? root.safe-level + "% charging" : root.safe-level + "%";
+        color: root.tone;
+        font-size: Theme.type-label;
+        font-weight: 500;
         vertical-alignment: center;
     }
 }
 
-export component Shell inherits Window {
-    width: 800px;
-    height: 480px;
-    background: #101014;
-    VerticalLayout {
-        padding-top: 4px;
-        padding-left: 8px;
-        spacing: 4px;
-        alignment: start;
-        Text { // test text
-            text: "ARHKE SHELL";
-            color: white;
-            font-size: 24px;
-            font-weight: 700;
-        }
+// The main action, labelled with the physical button that triggers it.
+// It's also a full-size touch target under the right thumb.
+component ConfirmButton inherits Rectangle {
+    in property <string> key-label;
+    in property <string> action-label;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: content.preferred-width;
+    height: Theme.touch-target;
+    border-radius: root.height / 2;
+    border-width: 1px;
+    border-color: touch.pressed || touch.has-hover ? Theme.accent.with-alpha(0.55) : Theme.glass.with-alpha(0.11);
+    background: touch.pressed ? Theme.accent.with-alpha(0.24) : Theme.glass.with-alpha(0.07);
+    animate background, border-color { duration: 90ms; easing: ease-out; }
+
+    accessible-role: button;
+    accessible-label: root.action-label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+
+    Highlight {
+        x: root.border-radius;
+        y: 0px;
+        width: root.width - 2 * root.border-radius;
+        strength: 0.30;
+    }
+
+    content := HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 10px;
+        spacing: 14px;
+
         Text {
-            text: "v0.1.0";
-            color: gray;
-            font-size: 14px;
-            font-weight: 400;
-            letter-spacing: 1px;
+            text: root.action-label;
+            color: Theme.text;
+            font-size: Theme.type-body;
+            font-weight: 600;
+            vertical-alignment: center;
         }
 
-        HorizontalLayout {
-            padding: 50px;
-            spacing: 21px;
+        VerticalLayout {
             alignment: center;
 
-            AppTile {
-                app-name: "Gateway";
-            }
-            AppTile {}
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: Theme.accent;
 
-            AppTile {
-                app-name: "Settings";
+                Text {
+                    text: root.key-label;
+                    color: Theme.ink;
+                    font-size: Theme.type-label;
+                    font-weight: 700;
+                }
             }
+        }
+    }
+}
+
+// A short system message. It appears in the empty strip below the application
+// details, so it never covers anything and doesn't need blur.
+component Notice inherits Rectangle {
+    in property <string> text;
+    in property <bool> shown;
+    in property <length> max-text-width;
+    in property <duration> fade-time;
+
+    width: label.width + 36px;
+    height: 36px;
+    border-radius: root.height / 2;
+    border-width: 1px;
+    border-color: Theme.glass.with-alpha(0.11);
+    background: Theme.glass.with-alpha(0.07);
+    opacity: root.shown ? 1 : 0;
+    visible: self.opacity > 0;
+    animate opacity { duration: root.fade-time; easing: ease-out; }
+
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    Highlight {
+        x: root.border-radius;
+        y: 0px;
+        width: root.width - 2 * root.border-radius;
+        strength: 0.30;
+    }
+
+    label := Text {
+        width: min(self.preferred-width, root.max-text-width);
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.type-body;
+        font-weight: 500;
+        overflow: elide;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shell
+// ---------------------------------------------------------------------------
+
+export component Shell inherits Window {
+    // --- Data from Rust ----------------------------------------------------
+
+    in property <[AppEntry]> apps: Placeholder.apps;
+    in property <string> clock: Placeholder.clock;
+    in property <int> battery-level: Placeholder.battery-level;
+    in property <bool> battery-charging: false;
+    in property <NetworkState> network: NetworkState.offline;
+    in property <GatewayState> gateway: GatewayState.closed;
+    in property <string> gateway-target: "";  // Session name, shown only while open
+    in property <string> confirm-label: Placeholder.confirm-label;
+    in property <bool> reduce-motion: false;
+    in property <bool> blur-enabled: true;  // Turn off on slow GPUs; the layout doesn't change
+
+    // True while an application starts. Input is locked, except for `back`.
+    in property <bool> launching: false;
+
+    // Short message at the bottom of the screen. Clears itself after a few seconds.
+    in-out property <string> notice: "";
+
+    // --- State to read from Rust (change it with `select` or `perform`) -----
+
+    out property <int> selected-index: clamp(root.selection, 0, root.last-index);
+    out property <AppEntry> selected-app: root.apps[root.selected-index];
+
+    // --- Events to Rust ----------------------------------------------------
+
+    callback selection-changed(id: string);
+    callback back-requested();
+    callback app-activated(id: string);
+
+    // PLACEHOLDER: calling `on_app_activated` in Rust replaces this handler.
+    app-activated(id) => {
+        root.notice = root.selected-app.title + " isn't available yet";
+    }
+
+    // --- Commands from Rust ------------------------------------------------
+
+    public function select(index: int) {
+        if (root.apps.length == 0) {
+            return;
+        }
+        let target = clamp(index, 0, root.last-index);
+        if (target != root.selected-index) {
+            root.selection = target;
+            root.notice = "";
+            root.selection-changed(root.apps[target].id);
+        }
+    }
+
+    public function perform(action: ShellAction) {
+        if (action == ShellAction.back) {
+            root.back-requested();
+            return;
+        }
+        if (root.launching || root.apps.length == 0) {
+            return;
+        }
+        if (action == ShellAction.previous) {
+            root.step(-1);
+        } else if (action == ShellAction.next) {
+            root.step(1);
+        } else if (action == ShellAction.first) {
+            root.select(0);
+        } else if (action == ShellAction.last) {
+            root.select(root.last-index);
+        } else if (action == ShellAction.activate) {
+            root.confirming = true;
+            confirm-timer.start();
+            confirm-timer.restart();
+            root.app-activated(root.selected-app.id);
+            // Repeating a notice doesn't trigger `changed notice`, so extend it here.
+            if (root.notice != "") {
+                notice-timer.restart();
+            }
+        }
+    }
+
+    // --- Internal state ----------------------------------------------------
+
+    property <int> selection: 0;  // The only stored selection; read `selected-index`
+    property <int> last-index: max(root.apps.length - 1, 0);
+    property <bool> confirming: false;
+    property <bool> awake: false;
+    property <string> last-notice: "";  // Keeps the text in place while a notice fades out
+
+    property <bool> dragging: false;
+    property <float> drag-cursor: 0;
+
+    // The moving position along the shelf. It follows the finger during a drag
+    // and springs to the selection otherwise. The spring keeps its velocity
+    // when redirected, so quick presses run together.
+    //
+    // Don't simplify this to `dragging ? drag-cursor : selected-index`. For a `?:`
+    // that mixes float and int, Slint 1.19 generates Rust that truncates the
+    // float, so drags would jump from tile to tile.
+    property <float> drag-offset: root.dragging ? root.drag-cursor - root.selected-index : 0;
+    property <float> cursor: root.selected-index + root.drag-offset;
+    animate cursor {
+        duration: root.dragging || root.reduce-motion ? 0ms : 300ms;
+        easing: spring(0);
+    }
+
+    // Shifts the whole shelf to show there's nothing further that way.
+    property <length> nudge: 0px;
+    animate nudge {
+        duration: root.dragging || root.reduce-motion ? 0ms : 110ms;
+        easing: ease-out;
+    }
+
+    property <float> arrival: root.awake ? 1 : 0;
+    animate arrival {
+        duration: root.reduce-motion ? 0ms : 380ms;
+        easing: ease-out-quart;
+    }
+
+    function step(direction: int) {
+        let target = root.selected-index + direction;
+        if (target < 0 || target > root.last-index) {
+            root.nudge = -direction * 10px;
+            nudge-timer.start();
+            nudge-timer.restart();
+        } else {
+            root.select(target);
+        }
+    }
+
+    // --- Window ------------------------------------------------------------
+
+    // Preferred, not fixed, so the window can also go fullscreen.
+    title: "ARHKE Shell";
+    preferred-width: 800px;
+    preferred-height: 480px;
+    min-width: 640px;
+    min-height: 400px;
+    background: Theme.atmosphere;
+    default-font-family: Theme.typeface;
+    default-font-size: Theme.type-body;
+    forward-focus: keys;
+
+    changed notice => {
+        if (root.notice != "") {
+            root.last-notice = root.notice;
+            notice-timer.start();
+            notice-timer.restart();
+        }
+    }
+
+    Timer {
+        interval: 16ms;
+        running: !root.awake;
+        triggered => { root.awake = true; }
+    }
+
+    // These three run once. Call start() and then restart(): restart() alone does
+    // nothing until a timer has run, and start() alone won't extend a running one.
+    nudge-timer := Timer {
+        interval: 100ms;
+        running: false;
+        triggered => {
+            self.stop();
+            if (!root.dragging) {
+                root.nudge = 0px;
+            }
+        }
+    }
+
+    // Keys and the confirm button get the same press animation as touch.
+    confirm-timer := Timer {
+        interval: 120ms;
+        running: false;
+        triggered => {
+            self.stop();
+            root.confirming = false;
+        }
+    }
+
+    notice-timer := Timer {
+        interval: 2800ms;
+        running: false;
+        triggered => {
+            self.stop();
+            root.notice = "";
+        }
+    }
+
+    keys := FocusScope {
+        // Holding a key moves along the shelf, but it never launches twice and
+        // doesn't keep nudging the shelf at either end.
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.Backtab) {
+                if (!event.repeat || root.selected-index > 0) {
+                    root.perform(ShellAction.previous);
+                }
+                return accept;
+            }
+            if (event.text == Key.RightArrow || event.text == Key.Tab) {
+                if (!event.repeat || root.selected-index < root.last-index) {
+                    root.perform(ShellAction.next);
+                }
+                return accept;
+            }
+            if (event.text == Key.Home) {
+                root.perform(ShellAction.first);
+                return accept;
+            }
+            if (event.text == Key.End) {
+                root.perform(ShellAction.last);
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == Key.Space) {
+                if (!event.repeat) {
+                    root.perform(ShellAction.activate);
+                }
+                return accept;
+            }
+            if (event.text == Key.Escape || event.text == Key.Backspace) {
+                if (!event.repeat) {
+                    root.perform(ShellAction.back);
+                }
+                return accept;
+            }
+            return reject;
+        }
+
+        // Header
+        Rectangle {
+            x: Theme.gutter;
+            y: 0px;
+            width: parent.width - 2 * Theme.gutter;
+            height: Theme.header-height;
+
+            HorizontalLayout {
+                alignment: space-between;
+
+                Text {
+                    text: "ARHKE";
+                    color: Theme.text;
+                    font-size: Theme.type-body;
+                    font-weight: 600;
+                    letter-spacing: 4px;
+                    vertical-alignment: center;
+                }
+
+                HorizontalLayout {
+                    spacing: 20px;
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        GatewayIndicator {
+                            state: root.gateway;
+                            target: root.gateway-target;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        if root.network != NetworkState.offline: Glyph {
+                            width: 20px;
+                            height: 20px;
+                            commands: root.network == NetworkState.wifi ? Glyphs.wifi : Glyphs.wired;
+                            tone: Theme.text-quiet;
+                            weight: 1.75px;
+                            accessible-role: image;
+                            accessible-label: root.network == NetworkState.wifi ? "Wi-Fi connected" : "Wired network connected";
+                        }
+
+                        // A word is clearer than a crossed-out icon at this size.
+                        if root.network == NetworkState.offline: Text {
+                            text: "Offline";
+                            color: Theme.text-quiet;
+                            font-size: Theme.type-label;
+                            font-weight: 500;
+                        }
+                    }
+
+                    Battery {
+                        level: root.battery-level;
+                        charging: root.battery-charging;
+                    }
+
+                    Text {
+                        text: root.clock;
+                        color: Theme.text;
+                        font-size: Theme.type-body;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Shelf
+        shelf := Rectangle {
+            // Tiles are square and identical. The selected one grows, and the
+            // tiles after it move over, so every gap stays the same width. If the
+            // shelf doesn't fit, it scrolls with the cursor, which always keeps
+            // the selected tile fully in view.
+            property <length> focused: min(self.width * 0.285, self.height - 40px, 340px);
+            property <length> tile: self.focused * 0.9;
+            property <length> grow: self.focused - self.tile;
+            property <length> radius: self.tile * 0.17;
+            property <length> pitch: self.tile + Theme.gap;
+            property <length> overflow: max(0px, root.last-index * self.pitch + self.focused - self.width);
+            property <float> position: clamp(root.cursor, 0, root.last-index);
+            property <length> origin: root.nudge - self.overflow * (self.position / max(root.last-index, 1));
+
+            // 0 when the lens is at rest on a tile, 1 when it's well between two.
+            property <float> transit: min(1, abs(self.position - round(self.position)) * 5);
+
+            pure function held-by(index: int) -> float {
+                return max(0, 1 - abs(self.position - index));
+            }
+
+            pure function tile-x(index: int) -> length {
+                return self.origin + index * self.pitch + self.grow * clamp(index - self.position, 0, 1);
+            }
+
+            pure function arrival-offset(place: float) -> length {
+                return (1 - root.arrival) * (16px + place * 10px);
+            }
+
+            // The tile under an x position. Gaps belong to the tile on their left.
+            // Uses the resting layout, so taps stay accurate during motion.
+            pure function tile-at(x: length) -> int {
+                let local = x + self.overflow * (root.selected-index / max(root.last-index, 1));
+                let start = root.selected-index * self.pitch;
+                if (local < start) {
+                    return clamp(floor(local / self.pitch), 0, root.last-index);
+                }
+                if (local < start + self.focused + Theme.gap) {
+                    return root.selected-index;
+                }
+                return clamp(root.selected-index + 1 + floor((local - start - self.focused - Theme.gap) / self.pitch), 0, root.last-index);
+            }
+
+            x: Theme.gutter;
+            y: Theme.header-height;
+            width: parent.width - 2 * Theme.gutter;
+            height: parent.height - Theme.header-height - Theme.info-height;
+            opacity: root.arrival;
+
+            accessible-role: list;
+            accessible-label: "Applications";
+
+            // One touch surface for the whole shelf: presses register instantly,
+            // and a drag keeps tracking while the tiles move underneath it.
+            touch := TouchArea {
+                property <int> pressed-tile: -1;
+                property <int> drag-origin: 0;
+                property <length> travel: self.mouse-x - self.pressed-x;
+                property <length> wheel-travel: 0px;
+                property <length> slop: 10px;
+                property <length> flick: 28px;
+                property <length> step-distance: 110px;
+
+                enabled: !root.launching && root.apps.length > 0;
+
+                function end-drag() {
+                    root.dragging = false;
+                    root.nudge = 0px;
+                }
+
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                        self.pressed-tile = shelf.tile-at(self.mouse-x);
+                        self.drag-origin = root.selected-index;
+                    } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                        if (root.dragging) {
+                            self.end-drag();
+                            // A short, deliberate flick still moves by one.
+                            if (root.selected-index == self.drag-origin && abs(self.travel) > self.flick) {
+                                root.select(self.drag-origin + (self.travel < 0px ? 1 : -1));
+                            }
+                        } else if (self.pressed-tile >= 0 && shelf.tile-at(self.mouse-x) == self.pressed-tile) {
+                            // The first tap selects a tile; tapping the selected one launches it.
+                            if (self.pressed-tile == root.selected-index) {
+                                root.perform(ShellAction.activate);
+                            } else {
+                                root.select(self.pressed-tile);
+                            }
+                        }
+                        self.pressed-tile = -1;
+                    } else if (event.kind == PointerEventKind.cancel) {
+                        self.end-drag();
+                        self.pressed-tile = -1;
+                    }
+                }
+
+                moved => {
+                    if (!self.pressed) {
+                        return;
+                    }
+                    if (!root.dragging && abs(self.travel) > self.slop) {
+                        root.drag-cursor = self.drag-origin;
+                        root.dragging = true;
+                        self.pressed-tile = -1;
+                    }
+                    if (root.dragging) {
+                        // Leave out the slop so the shelf doesn't jump as a drag starts.
+                        let pull = self.travel - (self.travel < 0px ? -self.slop : self.slop);
+                        let raw = self.drag-origin - pull / self.step-distance;
+                        root.drag-cursor = clamp(raw, 0, root.last-index);
+                        root.nudge = clamp((root.drag-cursor - raw) * 24px, -24px, 24px);
+                        root.select(round(root.drag-cursor));
+                    }
+                }
+
+                scroll-event(event) => {
+                    let delta = abs(event.delta-x) > abs(event.delta-y) ? event.delta-x : event.delta-y;
+                    // Start again when the direction changes, so reversing is instant.
+                    if (delta * (self.wheel-travel / 1px) < 0px) {
+                        self.wheel-travel = 0px;
+                    }
+                    self.wheel-travel += delta;
+                    if (abs(self.wheel-travel) >= 60px) {
+                        root.select(root.selected-index + (self.wheel-travel < 0px ? 1 : -1));
+                        self.wheel-travel = 0px;
+                    }
+                    return accept;
+                }
+            }
+
+            // Drawn in three layers: tiles, then the lens, then icons. The lens can
+            // frost the tile edges it crosses while every icon stays sharp.
+            for app[index] in root.apps: Plate {
+                x: shelf.tile-x(index);
+                y: (shelf.height - self.height) / 2 + shelf.arrival-offset(index);
+                width: shelf.tile + shelf.grow * self.held;
+                height: self.width;
+
+                held: shelf.held-by(index);
+                radius: shelf.radius;
+                hovered: touch.has-hover && !root.dragging && shelf.tile-at(touch.mouse-x) == index;
+                pressed: touch.pressed-tile == index || (root.confirming && index == root.selected-index);
+                receded: root.launching && index != root.selected-index;
+                press-time: root.reduce-motion ? 0ms : 90ms;
+
+                accessible-role: list-item;
+                accessible-label: app.title;
+                accessible-description: app.summary;
+                accessible-item-index: index;
+                accessible-item-count: root.apps.length;
+                accessible-item-selectable: true;
+                accessible-item-selected: index == root.selected-index;
+                accessible-action-default => {
+                    if (!root.launching) {
+                        root.select(index);
+                        root.perform(ShellAction.activate);
+                    }
+                }
+            }
+
+            if root.apps.length > 0: Lens {
+                x: shelf.origin + shelf.position * shelf.pitch;
+                y: (shelf.height - self.height) / 2 + shelf.arrival-offset(shelf.position);
+                width: shelf.focused;
+                height: self.width;
+
+                radius: shelf.radius;
+                // Exactly 0px at rest, which costs nothing. It grows with movement,
+                // so it never pops on or off.
+                blur: root.blur-enabled ? 10px * shelf.transit : 0px;
+                pressed: touch.pressed-tile == root.selected-index || root.confirming;
+                press-time: root.reduce-motion ? 0ms : 90ms;
+            }
+
+            for app[index] in root.apps: Glyph {
+                property <float> held: shelf.held-by(index);
+                property <length> cell: shelf.tile + shelf.grow * self.held;
+                property <float> presence: root.launching && index != root.selected-index ? 0.35 : 1;
+                animate presence { duration: 140ms; easing: ease-out; }
+
+                x: shelf.tile-x(index) + (self.cell - self.width) / 2;
+                y: (shelf.height - self.height) / 2 + shelf.arrival-offset(index);
+                width: self.cell * 0.31;
+                height: self.width;
+                commands: app.glyph;
+                tone: Theme.text.mix(Theme.text-quiet, self.held).with-alpha(self.presence);
+                weight: shelf.tile * 0.013;  // Same for every tile, selected or not
+            }
+
+            if root.apps.length == 0: Text {
+                text: "No applications installed";
+                color: Theme.text-quiet;
+            }
+        }
+
+        // Selected application
+        if root.apps.length > 0: Rectangle {
+            // Moves slightly with the lens. It stays readable through a slow drag
+            // and only fades out around the point where the selection changes.
+            property <float> away: root.cursor - root.selected-index;
+            property <float> settled: 1 - pow(min(1, abs(self.away) * 2), 4);
+            property <length> drift: -16px * self.away;
+
+            x: Theme.gutter;
+            y: parent.height - Theme.info-height;
+            width: parent.width - 2 * Theme.gutter;
+            height: Theme.info-height;
+
+            title := Text {
+                x: parent.drift;
+                y: 4px;
+                width: confirm.x - 24px;
+                text: root.selected-app.title;
+                color: Theme.text.with-alpha(parent.settled);
+                font-size: Theme.type-title;
+                font-weight: 600;
+                letter-spacing: -0.5px;
+                overflow: elide;
+            }
+
+            summary := Text {
+                x: parent.drift;
+                y: title.y + title.height + 2px;
+                width: title.width;
+                text: root.launching ? "Opening " + root.selected-app.title : root.selected-app.summary;
+                color: Theme.text-quiet.with-alpha(parent.settled);
+                font-size: Theme.type-summary;
+                font-weight: 400;
+                overflow: elide;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+
+            // Only for applications that reach beyond the Deck.
+            Text {
+                visible: root.selected-app.reach == AppReach.external && !root.launching;
+                x: parent.drift;
+                y: summary.y + summary.height + 4px;
+                width: title.width;
+                text: root.selected-app.context;
+                color: Theme.text-quiet.with-alpha(parent.settled);
+                font-size: Theme.type-label;
+                font-weight: 400;
+                overflow: elide;
+            }
+
+            confirm := ConfirmButton {
+                visible: !root.launching;
+                x: parent.width - self.width;
+                y: 12px;
+                key-label: root.confirm-label;
+                action-label: "Open";
+                enabled: !root.launching;
+                clicked => { root.perform(ShellAction.activate); }
+            }
+        }
+
+        Notice {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 8px;
+            text: root.last-notice;
+            shown: root.notice != "";
+            max-text-width: parent.width - 2 * Theme.gutter - 36px;
+            fade-time: root.reduce-motion ? 0ms : 140ms;
         }
     }
 }
