@@ -18,9 +18,10 @@ Rather than focusing on tutorials or isolated exercises, Oxide Labs emphasizes l
 
 | Project | Description | Status |
 |---|---|---|
-| [calc-is-short-for-calculator](./calc-is-short-for-calculator) | A simple calculator programmed in Rust to further understanding. | In Development |
+| [arhke-shell](./arhke-shell) | SteamOS inspired rust application built around security, for future cyberdeck | In Development |
+| [calc-is-short-for-calculator](./calc-is-short-for-calculator) | A simple calculator programmed in Rust to further understanding. | On Hold |
 | [rustscan-but-worse](./rustscan-but-worse) | A TCP port scanner developed to explore networking and systems programming in Rust. | On Hold |
-| [the-book](./the-book) | Repo to document journey through the Rust book to learng Rust more. | In Progress |
+| [the-book](./the-book) | Repo to document journey through the Rust book to learng Rust more. | On Hold |
 
 Additional projects will be introduced as development progresses.
 
