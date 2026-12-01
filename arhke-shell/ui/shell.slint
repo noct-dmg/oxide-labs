@@ -1,0 +1,56 @@
+component AppTile inherits Rectangle {
+in property <string> app-name: "Placeholder";
+    width: 150px;
+        height: 300px;
+        background: #252530;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: #444450;
+
+    Text {
+        text: root.app-name;
+        font-size: 24px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+}
+
+export component Shell inherits Window {
+    width: 800px;
+    height: 480px;
+    background: #101014;
+    VerticalLayout {
+        padding-top: 4px;
+        padding-left: 8px;
+        spacing: 4px;
+        alignment: start;
+        Text { // test text
+            text: "ARHKE SHELL";
+            color: white;
+            font-size: 24px;
+            font-weight: 700;
+        }
+        Text {
+            text: "v0.1.0";
+            color: gray;
+            font-size: 14px;
+            font-weight: 400;
+            letter-spacing: 1px;
+        }
+
+        HorizontalLayout {
+            padding: 50px;
+            spacing: 21px;
+            alignment: center;
+
+            AppTile {
+                app-name: "Gateway";
+            }
+            AppTile {}
+
+            AppTile {
+                app-name: "Settings";
+            }
+        }
+    }
+}

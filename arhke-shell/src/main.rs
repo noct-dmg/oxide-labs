@@ -1,5 +1,6 @@
-// slint::slint! {}
+slint::include_modules!();
 
 fn main() {
-    println!("hello world");
+    let ui = Shell::new().unwrap();
+    ui.run().unwrap();
 }
